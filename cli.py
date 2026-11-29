@@ -15,8 +15,10 @@ import time
 from pathlib import Path
 
 from pipeline.cloud import CloudError
-from pipeline.export import export_mesh, write_report
+from pipeline.export import export_mesh, write_3mf, write_report
+from pipeline.preview import render_previews
 from pipeline.printable import make_printable
+from pipeline.quality import analyze, evaluate
 from pipeline.reconstruct import load_input, reconstruct
 from pipeline.repair import make_solid
 
@@ -25,6 +27,16 @@ try:
     __version__ = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 except OSError:
     __version__ = "0.1.0"
+
+
+def _bed_arg(value: str) -> tuple[float, float, float]:
+    try:
+        parts = tuple(float(v) for v in value.replace("×", "x").split(","))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("打印床尺寸格式应为 256,256,256") from exc
+    if len(parts) != 3 or min(parts) <= 0:
+        raise argparse.ArgumentTypeError("打印床尺寸需要三个正数：X,Y,Z")
+    return parts
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -67,6 +79,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--smooth", type=int, default=0)
 
     parser.add_argument("--formats", default="stl,3mf,glb")
+    parser.add_argument("--min-wall", type=float, default=0.8, help="建议最小壁厚 mm，验收用")
+    parser.add_argument(
+        "--bed", type=_bed_arg, default=(256.0, 256.0, 256.0), help="打印床尺寸 mm，如 256,256,256"
+    )
+    parser.add_argument("--no-preview", action="store_true", help="跳过预览图渲染")
     parser.add_argument("--mode", choices=["solid", "lithophane"], default="solid",
                         help="solid 走三维重建；lithophane 用照片亮度做透光浮雕")
     parser.add_argument("--width", type=float, default=120.0, help="浮雕板宽度 mm")
@@ -78,9 +95,53 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _finalize(
+    mesh,
+    report: dict,
+    out_dir: Path,
+    args,
+    files: dict[str, str],
+    *,
+    target_height_mm: float | None = None,
+) -> tuple[dict[str, str], dict]:
+    """体检 -> 预览图 -> 交付判定 -> 写报告，返回文件清单和验收结果。"""
+    quality = analyze(mesh, min_wall_mm=args.min_wall, bed_mm=args.bed)
+    report["quality"] = quality
+    if not args.no_preview:
+        files.update(render_previews(mesh, out_dir, stem=args.stem))
+
+    acceptance = evaluate(
+        mesh=mesh,
+        quality=quality,
+        print_info=report.get("print", {}),
+        size_mm=report.get("size_mm", {}),
+        target_height_mm=target_height_mm,
+        min_wall_mm=args.min_wall,
+        base_mm=float((report.get("params") or {}).get("base_plate_mm") or 0.0),
+    )
+    report["acceptance"] = acceptance
+
+    files["json"] = str(out_dir / f"{args.stem}.report.json")
+    files["md"] = str(out_dir / f"{args.stem}.report.md")
+    report["files"] = dict(files)
+    write_report(report, out_dir, stem=args.stem)
+
+    print(f"输出：{json.dumps(files, ensure_ascii=False)}")
+    for warning in report.get("print", {}).get("warnings", []):
+        print(f"[风险] {warning}")
+    print(f"预览：{files.get('preview') or '已跳过'}")
+
+    verdict_text = {"pass": "通过", "warn": "有风险", "fail": "不通过"}[acceptance["verdict"]]
+    print(f"[验收] {verdict_text}")
+    for message in acceptance["blocking"]:
+        print(f"  [不通过] {message}")
+    for message in acceptance["warnings"]:
+        print(f"  [注意] {message}")
+    return files, acceptance
+
+
 def _run_lithophane(args) -> int:
     """透光浮雕：跳过三维重建，用照片亮度直接生成厚度场。"""
-    from pipeline.export import write_3mf
     from pipeline.relief import make_lithophane
 
     if not args.image:
@@ -112,27 +173,26 @@ def _run_lithophane(args) -> int:
         "底部加 5–10mm brim 防倾倒，不需要支撑",
         "从有起伏的一面朝光观看，背面是镜像",
     ]
-    report = {"mode": "lithophane", **info, "print": {"warnings": [], "tips": tips}}
-    (out_dir / f"{args.stem}.report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    lines = [
-        "# 透光浮雕",
-        "",
-        f"- 尺寸：{info['width_mm']} × {info['height_mm']} × {info['thickness_mm']} mm",
-        f"- 板厚范围：{args.thick_min}–{args.thick_max} mm",
-        f"- 面数：{info['faces']}，水密：{info['watertight']}",
-        "",
-        "## 打印要点",
-        "",
-    ] + [f"- {t}" for t in tips]
-    (out_dir / f"{args.stem}.report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    report = {
+        "mode": "lithophane",
+        "size_mm": {
+            "x": info["width_mm"],
+            "y": info["height_mm"],
+            "z": info["thickness_mm"],
+        },
+        "mesh": {"faces": info["faces"], "watertight": info["watertight"]},
+        "print": {"warnings": [], "tips": tips},
+        "steps": [],
+        "notes": [],
+        "lithophane": info,
+    }
 
     print(f"尺寸：{info['width_mm']} × {info['height_mm']} × {info['thickness_mm']} mm")
-    print(f"输出：{json.dumps(files, ensure_ascii=False)}")
     for tip in tips:
         print(f"[提示] {tip}")
-    return 0
+
+    _, acceptance = _finalize(mesh, report, out_dir, args, files)
+    return 0 if acceptance["deliverable"] else 4
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -195,16 +255,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     report["repair"] = repair_info
 
-    formats = tuple(f.strip() for f in args.formats.split(",") if f.strip())
-    files = export_mesh(printable, out_dir, stem=args.stem, formats=formats)
-    files.update(write_report(report, out_dir, stem=args.stem))
-
     size = report["size_mm"]
     print(f"尺寸：{size['x']} × {size['y']} × {size['z']} mm")
-    print(f"输出：{json.dumps(files, ensure_ascii=False)}")
-    for warning in report["print"]["warnings"]:
-        print(f"[风险] {warning}")
-    return 0
+
+    formats = tuple(f.strip() for f in args.formats.split(",") if f.strip())
+    files = export_mesh(printable, out_dir, stem=args.stem, formats=formats)
+    _, acceptance = _finalize(
+        printable, report, out_dir, args, files, target_height_mm=args.height
+    )
+    return 0 if acceptance["deliverable"] else 4
 
 
 if __name__ == "__main__":

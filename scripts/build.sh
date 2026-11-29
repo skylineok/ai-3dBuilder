@@ -69,7 +69,16 @@ if [[ "$DRY" == "1" ]]; then
 fi
 
 cd "$APP"
+set +e
 "${CMD[@]}"
+STATUS=$?
+set -e
+
+if [[ "$STATUS" -ne 0 ]]; then
+  echo "验收未通过或不建议直接打印（退出码 $STATUS），不自动打开切片器。" >&2
+  echo "请先看报告：$APP/$OUT/model.report.md" >&2
+  exit "$STATUS"
+fi
 
 MODEL_FILE="$APP/$OUT/model.3mf"
 [[ -f "$MODEL_FILE" ]] || MODEL_FILE="$APP/$OUT/model.stl"

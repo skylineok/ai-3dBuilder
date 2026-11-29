@@ -7,4 +7,5 @@ scikit-image>=0.22
 pymeshlab>=2023.12
 manifold3d>=3.0
 fast-simplification>=0.1.7
+rtree>=1.1
 requests>=2.31

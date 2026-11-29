@@ -87,22 +87,69 @@ def write_report(report: dict, out_dir: str | Path, stem: str = "model") -> dict
     json_path = out_dir / f"{stem}.report.json"
     json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    lines = ["# 打印体检", ""]
+    acceptance = report.get("acceptance") or {}
+    verdict = {"pass": "通过", "warn": "有风险", "fail": "不通过"}.get(
+        acceptance.get("verdict"), "未判定"
+    )
+
+    lines = ["# 打印体检", "", f"**验收：{verdict}**", ""]
     size = report.get("size_mm", {})
     lines.append(f"尺寸：{size.get('x')} × {size.get('y')} × {size.get('z')} mm")
     mesh_info = report.get("mesh", {})
     lines.append(f"网格：{mesh_info.get('faces')} 面，水密 {mesh_info.get('watertight')}")
     print_info = report.get("print", {})
-    lines.append(
-        f"接触率：{print_info.get('contact_ratio')}　悬垂占比：{print_info.get('overhang_ratio')}　"
-        f"最小特征：{print_info.get('min_feature_mm')} mm"
-    )
+    metrics = []
+    if print_info.get("contact_ratio") is not None:
+        metrics.append(f"接触率：{print_info['contact_ratio']}")
+    if print_info.get("overhang_ratio") is not None:
+        metrics.append(f"悬垂占比：{print_info['overhang_ratio']}")
+    if print_info.get("min_feature_mm") is not None:
+        metrics.append(f"最小特征：{print_info['min_feature_mm']} mm")
+    if metrics:
+        lines.append("　".join(metrics))
+
+    checks = acceptance.get("checks") or []
+    if checks:
+        status_text = {"pass": "通过", "warn": "注意", "fail": "不通过"}
+        lines += ["", "## 验收项", "", "| 检查 | 结果 | 说明 |", "| --- | --- | --- |"]
+        lines += [
+            f"| {c['id']} | {status_text.get(c['status'], c['status'])} | {c['message']} |"
+            for c in checks
+        ]
+
+    wall = (report.get("quality") or {}).get("wall") or {}
+    topology = (report.get("quality") or {}).get("topology") or {}
+    if wall or topology:
+        lines += ["", "## 量化指标", ""]
+        if topology:
+            lines.append(
+                f"- 破洞 {topology.get('holes')} 处，边界边 {topology.get('boundary_edges')}，"
+                f"非流形边 {topology.get('non_manifold_edges')}，零面积面 {topology.get('degenerate_faces')}，"
+                f"独立壳体 {topology.get('components')}"
+            )
+        if wall.get("p05_mm") is not None:
+            lines.append(
+                f"- 壁厚：最小 {wall.get('min_mm')} mm，5% 分位 {wall.get('p05_mm')} mm，"
+                f"中位 {wall.get('median_mm')} mm；低于建议值的采样点占 {wall.get('thin_ratio')}"
+            )
+
     if report.get("steps"):
         lines += ["", "## 处理步骤"] + [f"- {s}" for s in report["steps"]]
     if report.get("notes"):
         lines += ["", "## 备注"] + [f"- {s}" for s in report["notes"]]
+
     warnings = print_info.get("warnings") or []
-    lines += ["", "## 风险"] + ([f"- {w}" for w in warnings] or ["- 未发现明显问题"])
+    quality_warnings = (report.get("quality") or {}).get("warnings") or []
+    all_warnings = warnings + [w for w in quality_warnings if w not in warnings]
+    lines += ["", "## 风险"] + ([f"- {w}" for w in all_warnings] or ["- 未发现明显问题"])
+
+    tips = print_info.get("tips") or []
+    if tips:
+        lines += ["", "## 打印要点"] + [f"- {t}" for t in tips]
+
+    preview = (report.get("files") or {}).get("preview")
+    if preview:
+        lines += ["", "## 预览", "", f"![preview]({Path(preview).name})"]
 
     md_path = out_dir / f"{stem}.report.md"
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")

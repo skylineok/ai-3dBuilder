@@ -1,6 +1,6 @@
 ---
 name: ai-3d-builder
-version: "0.1.0"
+version: "0.2.0"
 display_name: 图片转 3D 打印模型
 display_name_en: AI 3D Builder
 description: Turn a photo into a printable 3D file (solid figurine or lithophane relief) and open it in Bambu Studio. Use for 3D打印, 照片转3D, 浮雕, 拓竹, or any 3D print from an image. Do not use for CAD modeling.
@@ -60,7 +60,11 @@ Useful flags passed straight to `cli.py`:
 
 Re-running post-processing is cheap: `--mesh outputs/<name>/model.raw.glb` skips the cloud call entirely.
 
-Accept before delivering: `watertight` is true, `size.z` equals the target height, `print.warnings` is empty. If bed contact is under 3%, add a base plate; if the thinnest feature is under 0.8 mm, scale up.
+Accept before delivering: read `acceptance.verdict` in the report. `pass` ships; `warn` needs the listed checks reviewed; `fail` must not be delivered as-is. The verdict covers watertightness, target height, wall thickness, bed contact, overhang, bed fit and topology.
+
+Every build also writes `model.preview.png` (front / side / iso / top). Look at it before opening the slicer. Exit code `4` means the model was exported but failed acceptance; `build.sh` will not open the slicer in that case. Tune with `--min-wall 0.8`, `--bed 256,256,256`, `--no-preview`.
+
+If bed contact is under 3%, add a base plate; if the thinnest feature is under 0.8 mm, scale up.
 
 ## Lithophane mode
 
@@ -77,7 +81,7 @@ Tell the user these print settings — they are not optional:
 - 5–10 mm brim against tipping, no supports
 - View from the textured side toward the light; the back reads mirrored
 
-Reject if `watertight` is false or the thinnest point drops below 0.6 mm.
+Reject if `acceptance.verdict` is `fail`; a wall 5th percentile below 0.6 mm or a non-watertight mesh is a hard fail.
 
 ## An existing mesh
 
