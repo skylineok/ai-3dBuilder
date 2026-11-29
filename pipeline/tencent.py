@@ -94,6 +94,35 @@ def wait(model: str, job_id: str, timeout: int = 900, poll: float = 8.0) -> list
         time.sleep(poll)
 
 
+def _unpack(path: Path) -> Path:
+    """腾讯云可能把 obj + mtl + 贴图打成 zip 返回，解包后取主网格。"""
+    with path.open("rb") as handle:
+        if handle.read(4) != b"PK\x03\x04":
+            return path
+
+    import zipfile
+
+    dest = path.parent / f"{path.stem}_files"
+    dest.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path) as archive:
+        for member in archive.infolist():
+            name = Path(member.filename)
+            if name.is_absolute() or ".." in name.parts:
+                continue
+            archive.extract(member, dest)
+
+    preference = [".glb", ".gltf", ".obj", ".stl", ".ply"]
+    files = [
+        item
+        for item in dest.rglob("*")
+        if item.is_file() and item.suffix.lower() in preference
+    ]
+    if not files:
+        raise CloudError("云端压缩包里没有找到可读的网格文件")
+    files.sort(key=lambda item: preference.index(item.suffix.lower()))
+    return files[0]
+
+
 def generate(
     image_path: Path | str,
     model: str = DEFAULT_MODEL,
@@ -124,7 +153,7 @@ def generate(
     with urllib.request.urlopen(request, timeout=180) as response:
         target.write_bytes(response.read())
     print(f"[腾讯云] 已下载 {target.name}（{target.stat().st_size // 1024} KB）")
-    return target
+    return _unpack(target)
 
 
 def to_z_up(mesh):

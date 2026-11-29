@@ -10,11 +10,39 @@ from pathlib import Path
 
 import trimesh
 
-__all__ = ["MESH_SUFFIXES", "load_input", "reconstruct", "available"]
+__all__ = ["MESH_SUFFIXES", "load_input", "reconstruct", "available", "enhance_image"]
 
 MESH_SUFFIXES = {".obj", ".stl", ".ply", ".glb", ".gltf", ".3mf"}
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def enhance_image(image_path: str | Path, out_path: str | Path) -> Path:
+    """发送到云端前增强输入图的颜色分离。
+
+    重建贴图是带光照烘焙的再渲染，会把暗色区域直接压黑（大灯、人脸、
+    发动机的亮暗区分会丢）。先把输入图做每通道百分位拉伸 + 轻微提饱和
+    和对比度，让亮暗拉开，颜色信息才留得住。
+    """
+    import numpy as np
+    from PIL import Image, ImageEnhance
+
+    image_path = Path(image_path)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    arr = np.asarray(Image.open(image_path).convert("RGB"))
+    low = np.percentile(arr, 1, axis=(0, 1))
+    high = np.percentile(arr, 99, axis=(0, 1))
+    span = high - low
+    stretched = (arr.astype(float) - low) / np.where(span > 1, span, 255) * 255
+    arr = np.clip(stretched, 0, 255).astype(np.uint8)
+    image = Image.fromarray(arr)
+    image = ImageEnhance.Color(image).enhance(1.12)
+    image = ImageEnhance.Contrast(image).enhance(1.06)
+    image.save(out_path)
+    print(f"[预处理] 已增强颜色分离：{out_path.name}")
+    return out_path
 
 
 def _replicate(

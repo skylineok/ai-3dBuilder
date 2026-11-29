@@ -64,6 +64,7 @@ fi
 if [[ "$DRY" == "1" ]]; then
   echo "cd $APP"
   printf '%q ' "${CMD[@]}"; echo
+  echo "open $APP/$OUT/model.view.html"
   [[ "$SLICER" != "none" ]] && echo "open -a $SLICER $APP/$OUT/model.3mf"
   exit 0
 fi
@@ -82,6 +83,15 @@ fi
 
 MODEL_FILE="$APP/$OUT/model.3mf"
 [[ -f "$MODEL_FILE" ]] || MODEL_FILE="$APP/$OUT/model.stl"
+
+# SKILL 收尾：先打开 3D 查看器预览成品，再交切片器
+VIEW_FILE="$APP/$OUT/model.view.html"
+if [[ -f "$VIEW_FILE" ]]; then
+  open "$VIEW_FILE"
+  echo "已打开 3D 预览：$VIEW_FILE"
+else
+  echo "预览图：$APP/$OUT/model.preview.png"
+fi
 
 if [[ "$SLICER" != "none" && -d "/Applications/$SLICER.app" ]]; then
   open -a "$SLICER" "$MODEL_FILE"

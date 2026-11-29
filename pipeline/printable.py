@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 import trimesh
+from PIL import Image
 from scipy import ndimage
 from shapely.geometry import MultiPoint, Polygon
 from skimage import measure
@@ -21,9 +22,107 @@ __all__ = [
     "cut_above",
     "hollow_out",
     "auto_floor_z",
+    "transfer_vertex_colors",
 ]
 
 _UP = np.array([0.0, 0.0, -1.0])
+
+
+def _match_texture_histogram(
+    texture_image: "Image.Image", reference_image: "Image.Image",
+) -> "Image.Image":
+    """逐通道直方图匹配：把贴图亮度分布拉向原图，恢复重建贴图丢失的颜色分离。
+
+    云端重建贴图通常是带光照烘焙的再渲染，会整体压暗（大灯、人脸、发动机
+    这些亮暗区分会被吞掉）。用原图做参考做 CDF 匹配，把亮度和色调拉回来。
+    """
+    arr = np.asarray(texture_image.convert("RGB"))
+    ref = np.asarray(reference_image.convert("RGB"))
+    lut = np.empty((3, 256), dtype=np.uint8)
+    for channel in range(3):
+        src_hist = np.bincount(arr[:, :, channel].ravel(), minlength=256).astype(float)
+        ref_hist = np.bincount(ref[:, :, channel].ravel(), minlength=256).astype(float)
+        src_cdf = np.cumsum(src_hist)
+        src_cdf = src_cdf / src_cdf[-1]
+        ref_cdf = np.cumsum(ref_hist)
+        ref_cdf = ref_cdf / ref_cdf[-1]
+        index = np.searchsorted(ref_cdf, src_cdf, side="right")
+        lut[channel] = np.clip(index, 0, 255)
+    corrected = np.empty_like(arr)
+    for channel in range(3):
+        corrected[:, :, channel] = lut[channel][arr[:, :, channel]]
+    return Image.fromarray(corrected)
+
+
+def _sample_texture_to_vertices(
+    mesh: trimesh.Trimesh, reference_image: "Image.Image | None" = None,
+) -> np.ndarray | None:
+    """按 UV 把贴图采样成顶点颜色，返回 uint8 (N,3)，失败返回 None。
+
+    reference_image 给原图时，先做直方图匹配把贴图亮度拉回原图再采样。
+    """
+    uv = getattr(mesh.visual, "uv", None)
+    if uv is None or len(uv) != len(mesh.vertices):
+        return None
+    material = mesh.visual.material
+    image = None
+    tex = getattr(material, "baseColorTexture", None)
+    if tex is not None:
+        image = getattr(tex, "image", None)
+        if image is None and hasattr(tex, "convert"):  # 有的 GLB 直接把 PIL Image 挂在 baseColorTexture
+            image = tex
+    if image is None:
+        image = getattr(material, "image", None)
+    if image is None:
+        return None
+    if reference_image is not None:
+        try:
+            image = _match_texture_histogram(image, reference_image)
+        except Exception:
+            pass  # 匹配失败就退回原始贴图
+    arr = np.asarray(image.convert("RGB"))
+    h, w = arr.shape[:2]
+    px = np.clip(np.round(uv[:, 0] * (w - 1)).astype(int), 0, w - 1)
+    py = np.clip(np.round((1.0 - uv[:, 1]) * (h - 1)).astype(int), 0, h - 1)
+    return arr[py, px].astype(np.uint8)
+
+
+def transfer_vertex_colors(
+    src: trimesh.Trimesh,
+    dst: trimesh.Trimesh,
+    reference_image: "Image.Image | None" = None,
+) -> int:
+    """把 src 的贴图/顶点颜色采样到 dst 顶点（最近源顶点）。
+
+    修复和后处理会丢掉 visual，这一步在导出前把颜色补回来。
+    dst 已经被缩放到目标尺寸，坐标和 src 不同轴，所以先按包围盒比例
+    把 src 顶点变换到 dst 坐标系，再用 KDTree 找最近顶点取色。
+    reference_image 给原图时，采样前先把贴图亮度做直方图匹配，恢复
+    重建贴图丢失的颜色分离。返回成功着色的顶点数；src 无颜色返回 0。
+    """
+    kind = getattr(src.visual, "kind", None)
+    if kind not in ("texture", "vertex", "color"):
+        return 0
+    if kind == "texture":
+        colors = _sample_texture_to_vertices(src, reference_image)
+    else:
+        colors = np.asarray(src.visual.vertex_colors, dtype=np.uint8)[:, :3]
+    if colors is None or len(colors) != len(src.vertices):
+        return 0
+
+    # 每轴按包围盒比例对齐 src -> dst 坐标系（uniform 缩放为主，旋转多为恒等）
+    src_ext = np.asarray(src.bounds[1] - src.bounds[0], dtype=float)
+    dst_ext = np.asarray(dst.bounds[1] - dst.bounds[0], dtype=float)
+    scale = np.where(src_ext > 1e-9, dst_ext / np.clip(src_ext, 1e-9, None), 1.0)
+    src_pts = np.asarray(src.vertices, dtype=float) * scale
+
+    from scipy.spatial import cKDTree
+
+    tree = cKDTree(src_pts)
+    _, idx = tree.query(np.asarray(dst.vertices, dtype=float), k=1)
+    rgb = colors[idx]
+    dst.visual.vertex_colors = rgb
+    return int(len(rgb))
 
 
 def _rotation_to_down(direction: np.ndarray) -> np.ndarray:

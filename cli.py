@@ -12,12 +12,13 @@ import argparse
 import json
 import sys
 import time
+import webbrowser
 from pathlib import Path
 
 from pipeline.cloud import CloudError
 from pipeline.export import export_mesh, write_3mf, write_report
-from pipeline.preview import render_previews
-from pipeline.printable import make_printable
+from pipeline.preview import render_previews, write_viewer
+from pipeline.printable import make_printable, transfer_vertex_colors
 from pipeline.quality import analyze, evaluate
 from pipeline.reconstruct import load_input, reconstruct
 from pipeline.repair import make_solid
@@ -48,6 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--provider", default="tencent", help="重建后端：tencent / replicate / fal")
     parser.add_argument("--model", default="", help="云端模型 slug，如 hy-3d-3.1")
     parser.add_argument("--cloud-inputs", default="{}", help="云端额外参数，JSON 字符串")
+    parser.add_argument(
+        "--prompt", default="", help="随图片传给 3D 模型的文字提示（腾讯云接口不支持，仅对支持提示的服务商生效）"
+    )
     parser.add_argument("-o", "--out", default="outputs/run", help="输出目录")
     parser.add_argument("--stem", default="model", help="输出文件名前缀")
 
@@ -83,7 +87,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--bed", type=_bed_arg, default=(256.0, 256.0, 256.0), help="打印床尺寸 mm，如 256,256,256"
     )
-    parser.add_argument("--no-preview", action="store_true", help="跳过预览图渲染")
+    parser.add_argument("--no-preview", action="store_true", help="跳过预览图和 3D 查看器")
+    parser.add_argument("--open-view", action="store_true", help="验收通过后自动打开 3D 预览查看器")
+    parser.add_argument("--color-ref", default="", help="颜色校正参考图（原图）；--mesh 复跑时用它恢复重建贴图丢失的亮暗区分")
+    parser.add_argument("--enhance-color", action="store_true",
+                        help="发送云端前增强输入图颜色分离，帮助重建贴图保留颜色（腾讯云不接受提示词，这是保色的实际手段）")
     parser.add_argument("--mode", choices=["solid", "lithophane"], default="solid",
                         help="solid 走三维重建；lithophane 用照片亮度做透光浮雕")
     parser.add_argument("--width", type=float, default=120.0, help="浮雕板宽度 mm")
@@ -109,6 +117,14 @@ def _finalize(
     report["quality"] = quality
     if not args.no_preview:
         files.update(render_previews(mesh, out_dir, stem=args.stem))
+        files.update(
+            write_viewer(
+                mesh,
+                out_dir,
+                stem=args.stem,
+                meta=f"{len(mesh.faces):,} 面 · 水密 {mesh.is_watertight}",
+            )
+        )
 
     acceptance = evaluate(
         mesh=mesh,
@@ -130,6 +146,8 @@ def _finalize(
     for warning in report.get("print", {}).get("warnings", []):
         print(f"[风险] {warning}")
     print(f"预览：{files.get('preview') or '已跳过'}")
+    if files.get("view"):
+        print(f"3D 查看器：{files['view']}")
 
     verdict_text = {"pass": "通过", "warn": "有风险", "fail": "不通过"}[acceptance["verdict"]]
     print(f"[验收] {verdict_text}")
@@ -138,6 +156,20 @@ def _finalize(
     for message in acceptance["warnings"]:
         print(f"  [注意] {message}")
     return files, acceptance
+
+
+def _maybe_open_view(args, files: dict[str, str], acceptance: dict) -> None:
+    """SKILL 收尾：验收可交付且未跳预览时，打开 3D 查看器让用户过目。"""
+    if not (args.open_view and acceptance.get("deliverable")):
+        return
+    view = files.get("view")
+    if not view or not Path(view).exists():
+        return
+    print(f"[预览] 正在打开 3D 查看器：{view}")
+    try:
+        webbrowser.open(Path(view).resolve().as_uri())
+    except Exception as exc:  # 打开浏览器失败不阻断交付
+        print(f"[提示] 打开查看器失败（{exc}），可直接打开文件：{view}", file=sys.stderr)
 
 
 def _run_lithophane(args) -> int:
@@ -192,6 +224,7 @@ def _run_lithophane(args) -> int:
         print(f"[提示] {tip}")
 
     _, acceptance = _finalize(mesh, report, out_dir, args, files)
+    _maybe_open_view(args, files, acceptance)
     return 0 if acceptance["deliverable"] else 4
 
 
@@ -202,9 +235,25 @@ def main(argv: list[str] | None = None) -> int:
         return _run_lithophane(args)
 
     if args.image:
+        if args.enhance_color:
+            from pipeline.reconstruct import enhance_image
+
+            args.image = str(
+                enhance_image(args.image, ROOT / "outputs" / "cloud_input_enhanced.png")
+            )
         started = time.time()
         try:
-            kwargs = {"inputs": json.loads(args.cloud_inputs)}
+            inputs = json.loads(args.cloud_inputs)
+            if args.prompt.strip():
+                if args.provider == "tencent":
+                    print(
+                        "[提示] 腾讯云图生 3D 接口不支持文字提示（Prompt 与图片不能同时存在），"
+                        "已忽略 --prompt",
+                        file=sys.stderr,
+                    )
+                else:
+                    inputs["prompt"] = args.prompt.strip()
+            kwargs = {"inputs": inputs}
             if args.model:
                 kwargs["model"] = args.model
             mesh = reconstruct(args.image, provider=args.provider, **kwargs)
@@ -254,6 +303,27 @@ def main(argv: list[str] | None = None) -> int:
         support_gap_mm=args.support_gap,
     )
     report["repair"] = repair_info
+    if args.prompt.strip():
+        report["prompt"] = args.prompt.strip()
+
+    # 导出前补回颜色：修复/后处理会丢掉贴图，从原始网格采样顶点色
+    # （--image 流程带原图时，先做直方图匹配恢复重建贴图丢失的颜色分离）
+    color_kind = getattr(mesh.visual, "kind", None)
+    if color_kind in ("texture", "vertex", "color"):
+        from PIL import Image
+
+        reference_path = args.color_ref or (args.image or "")
+        reference = Image.open(reference_path).convert("RGB") if reference_path else None
+        n = transfer_vertex_colors(mesh, printable, reference_image=reference)
+        report["color"] = {
+            "preserved": n > 0,
+            "vertices": n,
+            "kind": color_kind,
+            "matched_to_image": reference is not None and color_kind == "texture",
+        }
+        print(f"颜色：已从原始网格保留到 {n} 个顶点" + ("（并按原图校正亮度）" if reference else ""))
+    else:
+        report["color"] = {"preserved": False, "vertices": 0, "kind": color_kind}
 
     size = report["size_mm"]
     print(f"尺寸：{size['x']} × {size['y']} × {size['z']} mm")
@@ -263,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
     _, acceptance = _finalize(
         printable, report, out_dir, args, files, target_height_mm=args.height
     )
+    _maybe_open_view(args, files, acceptance)
     return 0 if acceptance["deliverable"] else 4
 
 

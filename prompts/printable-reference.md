@@ -39,6 +39,34 @@ Matte uniform light-gray material, soft even studio lighting, one soft contact s
 No text, no logo, no watermark, no extra objects, no hands, no props, no multiple views, no collage.
 ```
 
+## 常用风格词
+
+填进 `[appearance and style]`，统一加 `matte`，避免反光干扰几何。
+
+| 风格 | 英文写法 |
+| --- | --- |
+| 卡通手办 | `chunky stylized vinyl toy, rounded simplified forms` |
+| 写实 | `realistic proportions, simplified surface detail` |
+| 低多边形 | `low-poly faceted design, flat planes` |
+| 复古玩具 | `retro tin toy, thick painted shapes` |
+| 极简 | `minimalist smooth sculpture, single form` |
+
+## 保色：让颜色在重建后留得住
+
+云端图生 3D（腾讯云）不接受图片+提示词，颜色完全由**输入图**决定，所以保色要从参考图 prompt 下手：让生成的图颜色分明、亮暗分离，重建贴图才能保住这些信息。下面这段加进 `[appearance and style]` 或正文：
+
+```text
+Distinct matte colors with clear value separation between parts — e.g. bright white or yellow headlight, skin-tone face, silver metal engine, colored bodywork; each part keeps its own hue, no muddy or dark-washed tones.
+```
+
+配合正文这条一起用（替换原模板里的 "Matte uniform light-gray material" 一句）：
+
+```text
+Matte material with clearly separated part colors and soft even studio lighting, one soft contact shadow under the base, plain seamless mid-gray background with clear silhouette contrast.
+```
+
+规则：**每个部件一个明确颜色、亮暗拉开**（大灯亮、人脸肤色、发动机银灰、车身主色）。避免全图同色、避免深色占满画面——重建贴图会把暗色区域直接压成黑色。
+
 ## 怎么填四个槽位
 
 | 槽位 | 写什么 | 不要写 |

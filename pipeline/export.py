@@ -24,10 +24,12 @@ _RELS = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def write_3mf(mesh: trimesh.Trimesh, path: str | Path, name: str = "model") -> Path:
-    """写最小可用 3MF：单位毫米 + 单个对象。
+    """写最小可用 3MF：单位毫米 + 单个对象 + 可选每面颜色。
 
     不用 trimesh 自带的 3MF 导出，是为了把 unit="millimeter" 明确写进去——
-    切片器对这个字段的信任程度远高于 STL 的约定俗成。
+    切片器对这个字段的信任程度远高于 STL 的约定俗成。网格带顶点色时，
+    把每面平均颜色写成 3MF 颜色资源（p1/p2/p3），Bambu Studio / Windows
+    3D 查看器都能显示。
     """
     path = Path(path)
     vertices = np.asarray(mesh.vertices, dtype=float)
@@ -36,17 +38,37 @@ def write_3mf(mesh: trimesh.Trimesh, path: str | Path, name: str = "model") -> P
     v_lines = [
         f'<vertex x="{v[0]:.4f}" y="{v[1]:.4f}" z="{v[2]:.4f}"/>' for v in vertices
     ]
-    f_lines = [
-        f'<triangle v1="{f[0]}" v2="{f[1]}" v3="{f[2]}"/>' for f in faces
-    ]
+
+    palette, face_color_ids = _face_color_palette(mesh)
+    f_lines = []
+    for i, f in enumerate(faces):
+        if face_color_ids is not None:
+            cid = face_color_ids[i]
+            f_lines.append(
+                f'<triangle v1="{f[0]}" v2="{f[1]}" v3="{f[2]}" '
+                f'p1="{cid}" p2="{cid}" p3="{cid}"/>'
+            )
+        else:
+            f_lines.append(f'<triangle v1="{f[0]}" v2="{f[1]}" v3="{f[2]}"/>')
+
+    color_resources = ""
+    if palette:
+        color_resources = "".join(
+            f'<color id="{cid}"><srgb>{r / 255:.3f} {g / 255:.3f} {b / 255:.3f} 1</srgb></color>'
+            for key, cid in sorted(palette.items(), key=lambda kv: kv[1])
+            for r, g, b in (key,)
+        )
+
     model = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<model unit="millimeter" xml:lang="en-US" '
         'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
-        f'<resources><object id="1" type="model" name="{name}"><mesh>\n'
+        '<resources><object id="1" type="model" name="{name}"><mesh>\n'
         f'<vertices>{"".join(v_lines)}</vertices>\n'
         f'<triangles>{"".join(f_lines)}</triangles>\n'
-        '</mesh></object></resources>\n'
+        '</mesh></object>'
+        f'{color_resources}'
+        '</resources>\n'
         '<build><item objectid="1"/></build>\n'
         '</model>'
     )
@@ -56,6 +78,27 @@ def write_3mf(mesh: trimesh.Trimesh, path: str | Path, name: str = "model") -> P
         zf.writestr("_rels/.rels", _RELS)
         zf.writestr("3D/3dmodel.model", model)
     return path
+
+
+def _face_color_palette(mesh: trimesh.Trimesh) -> tuple[dict | None, list[int] | None]:
+    """顶点色 -> 每面平均色 + 量化调色板（4bit/通道），无颜色返回 (None, None)。"""
+    if getattr(mesh.visual, "kind", None) != "vertex":
+        return None, None
+    vc = np.asarray(mesh.visual.vertex_colors, dtype=np.uint8)
+    if len(vc) != len(mesh.vertices):
+        return None, None
+    fc = vc[mesh.faces].mean(axis=1)[:, :3]
+    quantized = (np.round(fc / 16.0) * 16).clip(0, 255).astype(np.uint8)
+    palette: dict[int, tuple[int, int, int]] = {}
+    ids: list[int] = []
+    for row in quantized:
+        key = tuple(int(v) for v in row)
+        cid = palette.get(key)
+        if cid is None:
+            cid = len(palette) + 2  # 颜色 id 从 2 开始（1 被 object 占用）
+            palette[key] = cid
+        ids.append(cid)
+    return palette, ids
 
 
 def export_mesh(

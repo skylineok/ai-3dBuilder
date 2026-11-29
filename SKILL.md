@@ -1,6 +1,6 @@
 ---
 name: ai-3d-builder
-version: "0.2.0"
+version: "0.5.0"
 display_name: 图片转 3D 打印模型
 display_name_en: AI 3D Builder
 description: Turn a photo into a printable 3D file (solid figurine or lithophane relief) and open it in Bambu Studio. Use for 3D打印, 照片转3D, 浮雕, 拓竹, or any 3D print from an image. Do not use for CAD modeling.
@@ -39,6 +39,31 @@ Ask: does the user care that it *looks like the person/picture*, or that it *has
 
 Never run solid on a portrait, and never try to build a relief from a depth map — monocular depth gives you a silhouette, so the face turns into a blob. Luminance is the signal that carries faces.
 
+## Confirm the style first
+
+Before any build, lock four fields with the user. Ask once, in one compact message, and only for what is missing — no four rounds of questions. If a field is already given, echo it instead of re-asking.
+
+| Field | Ask | Drives |
+| --- | --- | --- |
+| Subject | 做什么？人物 / 宠物 / 物件 / 照片 | Mode and reference prompt |
+| Style | 卡通手办 / 写实 / 低多边形 / 复古玩具 / 极简 | Reference prompt, `--smooth`, detail level |
+| Finish | 单色哑光？想要的颜色或材质 | Reference prompt, filament advice |
+| Use and size | 摆件 / 花瓶 / 灯罩 / 浮雕；多高 | `--height`, `--hollow`, `--open-top`, `--base` |
+
+If the user has no preference, propose: solid, 70 mm, chunky stylized, matte single colour, 1.2 mm base. State the defaults and wait for a yes or "默认" before spending a cloud call.
+
+Starting points from style (adjust to the model):
+
+| Style | Flags |
+| --- | --- |
+| 卡通手办 | `--height 70 --base 1.2 --smooth 2` |
+| 写实/细节多 | `--height 80–100 --smooth 1 --supports` |
+| 低多边形 | `--height 70 --smooth 0` |
+| 花瓶/灯罩 | `--hollow 1.6 --open-top 4 --drain 3` |
+| 浮雕 | `--mode lithophane --width 100–120` |
+
+When generating a reference image, carry these fields into the slots in `prompts/printable-reference.md`. For the 3D call itself, adapt a line from `prompts/image-to-3d-examples.md` and pass it with `--prompt`. Repeat the four fields back in the delivery message so the user can see what was built. Never start the cloud call before the style is confirmed or explicitly defaulted.
+
 ## Solid mode
 
 ```bash
@@ -59,12 +84,15 @@ Useful flags passed straight to `cli.py`:
 | `--drain 3` | Vertical drain hole through the bottom wall |
 | `--base 1.2` | Base plate, raises bed contact |
 | `--smooth 3` | Laplacian smoothing, 5+ erases detail |
+| `--prompt "..."` | Text hint for the 3D model. Tencent image-to-3D rejects prompt + image together, so it only reaches providers that accept prompts |
+| `--enhance-color` | Stretch input-image contrast/saturation before the cloud call — the real way to keep colours with Tencent |
+| `--color-ref img.png` | Reference image for histogram matching on `--mesh` reruns, restores colour separation lost by the cloud texture |
 
 Re-running post-processing is cheap: `--mesh outputs/<name>/model.raw.glb` skips the cloud call entirely.
 
 Accept before delivering: read `acceptance.verdict` in the report. `pass` ships; `warn` needs the listed checks reviewed; `fail` must not be delivered as-is. The verdict covers watertightness, target height, wall thickness, bed contact, overhang, bed fit and topology.
 
-Every build also writes `model.preview.png` (front / side / iso / top). Look at it before opening the slicer. Exit code `4` means the model was exported but failed acceptance; `build.sh` will not open the slicer in that case. Tune with `--min-wall 0.8`, `--bed 256,256,256`, `--no-preview`.
+Every build also writes `model.preview.png` (front / side / iso / top) and `model.view.html`, a self-contained 3D viewer you can open in any browser — drag to rotate, scroll to zoom, view buttons, wireframe toggle. Cloud texture colours are preserved onto the final mesh: `model.glb` carries vertex colours, `model.3mf` carries per-face colours (Bambu Studio shows them). Sources without a texture stay neutral. Exit code `4` means the model was exported but failed acceptance; `build.sh` will not open the viewer or the slicer in that case. Tune with `--min-wall 0.8`, `--bed 256,256,256`, `--no-preview`.
 
 If bed contact is under 3%, add a base plate; if the thinnest feature is under 0.8 mm, scale up.
 
@@ -94,6 +122,23 @@ Reject if `acceptance.verdict` is `fail`; a wall 5th percentile below 0.6 mm or 
 Same repair chain without reconstruction: weld vertices, drop loose shells, fill holes, fall back to voxels when a hole is too large to patch, then orient, size, optionally shell, export. Seconds, not minutes.
 
 Works on a model that will not slice, has flipped normals, or has no sensible scale. The voxel fallback keeps it watertight but smooths detail — read `repair.notes` in the report to see which path ran.
+
+## Preview the 3D file
+
+The final step of every successful build is a real look at the model, not just a number in a report.
+
+```bash
+./scripts/build.sh photo.jpg            # 成功后会先打开 model.view.html
+.venv/bin/python cli.py --mesh x.glb --open-view ...   # 单独复跑时也可
+```
+
+`model.view.html` is a standalone page: no server, no install. Drag to rotate, scroll to zoom, right-drag to pan; buttons switch front / side / top / 45°, toggle auto-rotate and wireframe, and the info bar shows the true X×Y×Z in mm. Open it yourself when the agent cannot see it (non-multimodal session):
+
+```bash
+open outputs/<name>/model.view.html
+```
+
+`model.preview.png` (front / side / iso / top) stays as the fallback when a browser is not available.
 
 ## Hand off to the slicer
 
