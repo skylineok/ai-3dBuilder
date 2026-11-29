@@ -47,6 +47,8 @@ Never run solid on a portrait, and never try to build a relief from a depth map 
 
 Runs cloud reconstruction, then repairs, orients, scales to the target height, optionally shells, and exports. Takes 2–4 minutes and one cloud call.
 
+Only have a text idea? Generate a reference image first with `prompts/printable-reference.md` — one object, fused solid, 3/4 view, flat base, mid-gray background. Never use that prompt for portraits.
+
 Useful flags passed straight to `cli.py`:
 
 | Flag | Effect |
