@@ -168,10 +168,17 @@ Key 只从环境变量或 `.env` 读取，代码里没有任何硬编码，`.env
 
 ## 云端模型与免费额度
 
-`--model` 可选 `hy-3d-3.1`、`hy-3d-3.0`、`hy-3d-express`。
-
+**腾讯云** `--model` 可选 `hy-3d-3.1`、`hy-3d-3.0`、`hy-3d-express`。
 免费额度是**按模型**计的：某个模型返回 `402` 不代表 key 失效，换一个模型通常就能继续跑。
-建议顺序 `hy-3d-3.1 → hy-3d-3.0 → hy-3d-express`，画质依次下降。细节见 [references/troubleshooting.md](references/troubleshooting.md)。
+建议顺序 `hy-3d-3.1 → hy-3d-3.0 → hy-3d-express`，画质依次下降。腾讯云免费额度用完后需开后付费。
+
+**Replicate + TRELLIS（开源模型替代）**：腾讯云额度耗尽时用 `--provider replicate`，默认跑 `firtoz/trellis`（微软 MIT 开源模型，约 $0.057/次）。在 `.env` 写 `REPLICATE_API_TOKEN=r8_...`：
+
+```bash
+./scripts/build.sh photo.jpg --provider replicate --height 70
+```
+
+细节见 [references/troubleshooting.md](references/troubleshooting.md)。
 
 ## 已验证的例子
 

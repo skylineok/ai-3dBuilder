@@ -56,7 +56,14 @@ def _request(url: str, headers: dict, payload: dict | None = None, timeout: int 
         data = json.dumps(payload).encode("utf-8")
         headers = {**headers, "Content-Type": "application/json"}
 
-    request = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
+    # Replicate 前面有 Cloudflare，默认的 Python-urllib UA 会被 403 (1010) 拦掉，
+    # 必须带一个浏览器 UA。
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={**headers, "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"},
+        method="POST" if data else "GET",
+    )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read().decode("utf-8", errors="replace")
@@ -107,9 +114,17 @@ def run_replicate(
     token = token or load_key("REPLICATE_API_TOKEN")
     headers = {"Authorization": f"Token {token}"}
 
+    # 社区模型没有 /v1/models/{model}/predictions 端点，必须先查 model 的
+    # latest_version.id，再 POST /v1/predictions {"version": id, "input": {...}}。
+    # 官方模型才走 /v1/models/{owner}/{model}/predictions，这里统一走社区契约。
+    info = _request(f"https://api.replicate.com/v1/models/{model}", headers)
+    version = (info.get("latest_version") or {}).get("id")
+    if not version:
+        raise CloudError(f"查不到模型 {model} 的版本：{json.dumps(info)[:400]}")
+
     payload = {**(inputs or {}), image_field: _image_payload(image_path)}
     prediction = _request(
-        f"https://api.replicate.com/v1/models/{model}/predictions", headers, {"input": payload}
+        "https://api.replicate.com/v1/predictions", headers, {"version": version, "input": payload}
     )
 
     deadline = time.time() + timeout

@@ -10,8 +10,9 @@ IMAGE=""
 NAME=""
 HEIGHT=70
 WIDTH=120
-MODEL="hy-3d-3.1"
+MODEL=""
 MODE="solid"
+PROVIDER="tencent"
 SUPPORTS=""
 SLICER="BambuStudio"
 DRY=0
@@ -23,7 +24,8 @@ usage() {
   --name <名字>     输出目录名，默认取图片文件名
   --height <mm>     solid 模式目标高度，默认 70
   --width <mm>      lithophane 模式板宽，默认 120
-  --model <slug>    云端模型，默认 hy-3d-3.1
+  --model <slug>    云端模型，不传则按后端选默认（tencent: hy-3d-3.1 / replicate: firtoz/trellis / fal: fal-ai/hunyuan3d/v2）
+  --provider <name> 云端后端：tencent（默认）/ replicate（TRELLIS 开源免费）/ fal
   --supports        内嵌可掰断支撑（不加则交给切片器）
   --slicer <app>    切片器应用名，默认 BambuStudio，传 none 只导文件
   --dry-run         只打印将要执行的命令
@@ -37,6 +39,7 @@ while [[ $# -gt 0 ]]; do
     --height) HEIGHT="$2"; shift 2 ;;
     --width) WIDTH="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
+    --provider) PROVIDER="$2"; shift 2 ;;
     --supports) SUPPORTS="--supports"; shift ;;
     --slicer) SLICER="$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
@@ -56,7 +59,14 @@ OUT="outputs/$NAME"
 if [[ "$MODE" == "lithophane" ]]; then
   CMD=("$PY" cli.py --image "$IMAGE" --mode lithophane --width "$WIDTH" -o "$OUT")
 else
-  CMD=("$PY" cli.py --image "$IMAGE" --provider tencent --model "$MODEL"
+  if [[ -z "$MODEL" ]]; then
+    case "$PROVIDER" in
+      tencent)   MODEL="hy-3d-3.1" ;;
+      replicate) MODEL="firtoz/trellis" ;;
+      fal)       MODEL="fal-ai/hunyuan3d/v2" ;;
+    esac
+  fi
+  CMD=("$PY" cli.py --image "$IMAGE" --provider "$PROVIDER" --model "$MODEL"
        --height "$HEIGHT" --smooth 3 --base 1.2 -o "$OUT")
   [[ -n "$SUPPORTS" ]] && CMD+=("$SUPPORTS")
 fi

@@ -48,11 +48,18 @@ def enhance_image(image_path: str | Path, out_path: str | Path) -> Path:
 def _replicate(
     image_path: Path,
     *,
-    model: str = "tencent/hunyuan3d-2",
+    model: str = "firtoz/trellis",
     inputs: dict | None = None,
-    image_field: str = "image",
+    image_field: str = "images",
     **_: object,
 ) -> trimesh.Trimesh:
+    """Replicate 上跑开源图生 3D（默认 TRELLIS，微软 MIT 开源，约 $0.057/次）。
+
+    免费试用约 $10 额度，TRELLIS 输出带贴图的 GLB。换模型用 --model
+    （如 tencent/hunyuan3d-2）。需要 REPLICATE_API_TOKEN 写进 .env。
+    注意：TRELLIS 的输入字段是 images（复数），不是 image。
+    注意：Replicate 新账号不再自动送试用额度，需在 billing 充值才能调用。
+    """
     from .cloud import download_mesh, load_mesh_file, run_replicate
 
     prepared = _cloud_image(image_path)

@@ -20,10 +20,11 @@ git clone <repo> && cd ai-3d-builder
 WITH_REMBG=1 ./scripts/install.sh   # optional: + background removal (~200 MB)
 ```
 
-`install.sh` runs a lithophane build at the end, so a green run means the geometry stack works. Solid mode requires a key in `.env`:
+`install.sh` runs a lithophane build at the end, so a green run means the geometry stack works. Solid mode needs a key in `.env`:
 
 ```
-TENCENT_API_KEY=sk-...
+TENCENT_API_KEY=sk-...        # 腾讯云，免费额度有限，用完需开后付费
+REPLICATE_API_TOKEN=r8_...    # 可选：Replicate + TRELLIS（开源模型，约 $0.057/次，需在 billing 充值）
 ```
 
 Keys are only read from the environment or `.env`; never hardcode one.
@@ -68,6 +69,13 @@ When generating a reference image, carry these fields into the slots in `prompts
 
 ```bash
 ./scripts/build.sh photo.jpg --height 70 [--model hy-3d-3.1] [--supports]
+```
+
+Tencent free quota is per model and runs out quickly; once `402` appears, switch the backend to the open-source TRELLIS on Replicate (needs `REPLICATE_API_TOKEN`):
+
+```bash
+./scripts/build.sh photo.jpg --provider replicate --height 70   # 默认 firtoz/trellis
+.venv/bin/python cli.py --image photo.jpg --provider replicate --model tencent/hunyuan3d-2 -o outputs/x
 ```
 
 Runs cloud reconstruction, then repairs, orients, scales to the target height, optionally shells, and exports. Takes 2–4 minutes and one cloud call.
